@@ -162,6 +162,7 @@ month_logged_km, month_target_km = 0.0, (18.0 if today.month == 12 else 172.0)
 easy_pct, quality_pct, today_planned_km = 0.0, 0.0, 0.0
 today_done, today_actual_km = False, 0.0
 tomorrow_session_html = ""
+tomorrow_planned_km = 0.0
 today_session_html = "Connect the Comrades Tracker page in Notion to see today's run."
 latest_recovery: dict = {}
 effective_km_by_date: dict = {}
@@ -214,6 +215,7 @@ if not c_runs_df.empty:
         if not upcoming.empty:
             u0 = upcoming.iloc[0]
             u_km = float(u0.get("Planned km") or 0.0)
+            tomorrow_planned_km = u_km
             u_km_txt = f"{u_km:.0f} km" if u_km > 0 else "0 km (Rest/Strength)"
             tomorrow_session_html = f"<b>{u0.get('Session', '')}</b> on {u0['Date_dt'].strftime('%a, %b %d')} ({u_km_txt})"
         auto_today = float(iv_run_km_by_date.get(today, 0.0))
@@ -316,7 +318,7 @@ elif not c_runs_df.empty and "Effective km" in c_runs_df.columns:
 # ---------------- Build Unified Sleep & Recovery DataFrame ----------------
 sleep_df = pd.DataFrame()
 if iv_connected and not iv_wellness_df.empty:
-    s_cols = [c for c in ["Date_dt", "sleep_hrs", "sleepScore", "restingHR", "hrv", "ctl", "atl", "tsb"] if c in iv_wellness_df.columns]
+    s_cols = [c for c in ["Date_dt", "sleep_hrs", "sleepScore", "ctl", "atl", "tsb"] if c in iv_wellness_df.columns]
     sleep_df = iv_wellness_df[s_cols].copy()
     w_valid = iv_wellness_df.dropna(subset=[c for c in ["sleep_hrs", "sleepScore", "ctl"] if c in iv_wellness_df.columns], how="all")
     if not w_valid.empty:
@@ -325,15 +327,17 @@ if iv_connected and not iv_wellness_df.empty:
             latest_recovery["sleep_hrs"] = float(lw["sleep_hrs"])
         if pd.notna(lw.get("sleepScore")):
             latest_recovery["sleep_score"] = float(lw["sleepScore"])
-        if pd.notna(lw.get("restingHR")):
-            latest_recovery["resting_hr"] = float(lw["restingHR"])
-        if pd.notna(lw.get("hrv")):
-            latest_recovery["hrv"] = float(lw["hrv"])
+
     pmc_df = iv_wellness_df[["Date_dt", "ctl", "atl", "tsb"]].dropna(subset=["ctl"]).copy() if {"ctl", "atl", "tsb"}.issubset(iv_wellness_df.columns) else pd.DataFrame()
     pmc_source = "Intervals.icu (live)"
 else:
     pmc_df = compute_training_load_pmc(c_runs_df, today)
     pmc_source = "Estimated from Notion logs"
+
+if not sleep_df.empty and not c_runs_df.empty and "Date_dt" in c_runs_df.columns:
+    feel_cols = [c for c in ["Energy (1-5)", "Soreness (1-5)"] if c in c_runs_df.columns]
+    if feel_cols:
+        sleep_df = sleep_df.merge(c_runs_df[["Date_dt"] + feel_cols].drop_duplicates("Date_dt"), on="Date_dt", how="left")
 
 if sleep_df.empty and not c_runs_df.empty:
     n_cols = [c for c in ["Date_dt", "Sleep (hrs)", "Sleep Score", "Energy (1-5)", "Soreness (1-5)"] if c in c_runs_df.columns]
@@ -430,6 +434,7 @@ ctx = {
     "today_done": today_done,
     "today_actual_km": today_actual_km,
     "tomorrow_session_html": tomorrow_session_html,
+    "tomorrow_planned_km": tomorrow_planned_km,
     "recent_runs_df": recent_runs_df,
     "sleep_df": sleep_df,
     "daily_load_df": daily_load_df,

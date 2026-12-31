@@ -20,7 +20,7 @@ def _render_readiness_adjuster(today_planned_km: float, latest_recovery: dict, h
         sc_def = int(latest_recovery.get("sleep_score") or 80)
         en_def = int(latest_recovery.get("energy") or 4)
         so_def = int(latest_recovery.get("soreness") or 2)
-        km_def = float(today_planned_km if today_planned_km > 0 else 6.0)
+        km_def = float(max(today_planned_km, 0.0))
 
         sc1, sc2 = st.columns(2)
         in_planned = sc1.number_input("Planned km", min_value=0.0, max_value=60.0, value=km_def, step=0.5)
@@ -33,21 +33,38 @@ def _render_readiness_adjuster(today_planned_km: float, latest_recovery: dict, h
     adj = compute_readiness_adjustment(in_planned, in_sleep_hrs, in_sleep_score, in_energy, in_soreness)
     with adj_col_r:
         score_str = f"{adj['score']}/100" if adj["score"] is not None else "—"
-        st.markdown(
-            kpi_card(
-                f"{heading} · Readiness {score_str}",
-                f"{adj['adjusted_km']:.1f} km",
-                f"{adj['tier']} ({int(adj['multiplier']*100)}% of {in_planned:.1f} km)",
-                adj["pill_cls"],
-            ),
-            unsafe_allow_html=True,
-        )
-        st.markdown(
-            f'<div class="insight-card" style="border-left-color:{adj["color"]};">'
-            f'<div class="insight-kicker">Coaching Call</div>'
-            f'<div class="insight-text">{adj["advice"]}</div></div>',
-            unsafe_allow_html=True,
-        )
+        if in_planned <= 0:
+            st.markdown(
+                kpi_card(
+                    f"{heading} · Readiness {score_str}",
+                    "0.0 km",
+                    "Scheduled Rest / Recovery Day",
+                    "pill-green",
+                ),
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                '<div class="insight-card" style="border-left-color:#10b981;">'
+                '<div class="insight-kicker">Coaching Call</div>'
+                '<div class="insight-text">Tomorrow is a scheduled <b>Rest / Strength Day</b> — protect your recovery instead of adding junk miles.</div></div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                kpi_card(
+                    f"{heading} · Readiness {score_str}",
+                    f"{adj['adjusted_km']:.1f} km",
+                    f"{adj['tier']} ({int(adj['multiplier']*100)}% of {in_planned:.1f} km)",
+                    adj["pill_cls"],
+                ),
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                f'<div class="insight-card" style="border-left-color:{adj["color"]};">'
+                f'<div class="insight-kicker">Coaching Call</div>'
+                f'<div class="insight-text">{adj["advice"]}</div></div>',
+                unsafe_allow_html=True,
+            )
 
 
 def _render_single_night_chart(df: pd.DataFrame, col: str, title: str, unit: str, color: str, as_bars: bool = False) -> None:
@@ -81,6 +98,7 @@ def render(ctx: dict) -> None:
     today_session_html = ctx["today_session_html"]
     tomorrow_session_html = ctx.get("tomorrow_session_html", "")
     today_planned_km = ctx["today_planned_km"]
+    tomorrow_planned_km = ctx.get("tomorrow_planned_km", 0.0)
     today_done = ctx.get("today_done", False)
     today_actual_km = ctx.get("today_actual_km", 0.0)
     latest_recovery = ctx["latest_recovery"]
@@ -149,7 +167,7 @@ def render(ctx: dict) -> None:
 
         # Collapsible Readiness Adjuster + Steps History so the page stays breathable
         with st.expander("🎯 Early-Morning Readiness Adjuster (How Far Should I Run?)", expanded=not today_done):
-            _render_readiness_adjuster(today_planned_km, latest_recovery, "Tomorrow Preview" if today_done else "Recommended Today")
+            _render_readiness_adjuster(tomorrow_planned_km if today_done else today_planned_km, latest_recovery, "Tomorrow Preview" if today_done else "Recommended Today")
 
         with st.expander(f"👣 Steps History — Daily, Weekly & Overall ({steps_overall:,} total)", expanded=False):
             s1, s2, s3, s4 = st.columns(4)
@@ -177,59 +195,59 @@ def render(ctx: dict) -> None:
     with sub_sleep:
         latest_sc = latest_recovery.get("sleep_score")
         latest_sl = latest_recovery.get("sleep_hrs")
-        latest_rhr = latest_recovery.get("resting_hr")
-        latest_hrv = latest_recovery.get("hrv")
+        latest_en = latest_recovery.get("energy")
+        latest_so = latest_recovery.get("soreness")
 
         if latest_sc is not None and pd.notna(latest_sc):
             hl_big = f"Sleep Score {int(round(float(latest_sc)))} / 100"
             hl_sub = f"Latest sleep & recovery snapshot · Time asleep: <b>{float(latest_sl):.1f} hrs</b>" if latest_sl and pd.notna(latest_sl) else "Latest sleep & recovery snapshot."
         elif latest_sl is not None and pd.notna(latest_sl):
             hl_big = f"{float(latest_sl):.1f} hrs asleep"
-            hl_sub = "Log Sleep Score, Resting HR, or HRV (or sync via Health Sync → Intervals.icu) to fill all four recovery cards."
+            hl_sub = "Time asleep syncs from Intervals.icu; add Sleep Score, Energy, or Soreness in Notion whenever you want them plotted."
         else:
             hl_big = "Recovery Ready"
-            hl_sub = "Log sleep & energy in Notion — or bridge Samsung Health with <b>Health Sync → Intervals.icu</b> — to track night-by-night trends."
+            hl_sub = "Log sleep, energy & soreness in Notion — or sync sleep via <b>Health Sync → Intervals.icu</b> — to track night-by-night trends."
 
         st.markdown(headline_card("Sleep & Recovery", hl_big, hl_sub), unsafe_allow_html=True)
 
         rc1, rc2, rc3, rc4 = st.columns(4)
-        rc1.markdown(kpi_card("HRV", f"{float(latest_hrv):.0f} ms" if latest_hrv and pd.notna(latest_hrv) else "—", "Higher is better", "pill-cyan"), unsafe_allow_html=True)
-        rc2.markdown(kpi_card("Resting HR", f"{float(latest_rhr):.0f} bpm" if latest_rhr and pd.notna(latest_rhr) else "—", "Lower is better", "pill-indigo"), unsafe_allow_html=True)
-        rc3.markdown(kpi_card("Sleep Score", f"{int(round(float(latest_sc)))}" if latest_sc and pd.notna(latest_sc) else "—", "Out of 100", "pill-pink"), unsafe_allow_html=True)
-        rc4.markdown(kpi_card("Time Asleep", f"{float(latest_sl):.1f} h" if latest_sl and pd.notna(latest_sl) else "—", "Last night", "pill-green"), unsafe_allow_html=True)
+        rc1.markdown(kpi_card("Time Asleep", f"{float(latest_sl):.1f} h" if latest_sl and pd.notna(latest_sl) else "—", "Last night", "pill-cyan"), unsafe_allow_html=True)
+        rc2.markdown(kpi_card("Sleep Score", f"{int(round(float(latest_sc)))}" if latest_sc and pd.notna(latest_sc) else "—", "Out of 100", "pill-indigo"), unsafe_allow_html=True)
+        rc3.markdown(kpi_card("Energy", f"{int(round(float(latest_en)))} / 5" if latest_en and pd.notna(latest_en) else "—", "Higher is better", "pill-green"), unsafe_allow_html=True)
+        rc4.markdown(kpi_card("Soreness", f"{int(round(float(latest_so)))} / 5" if latest_so and pd.notna(latest_so) else "—", "Lower is better", "pill-pink"), unsafe_allow_html=True)
 
         if not sleep_df.empty and "Date_dt" in sleep_df.columns:
             col_a, col_b = st.columns(2)
             with col_a:
-                if "sleepScore" in sleep_df.columns and sleep_df["sleepScore"].notna().any():
-                    _render_single_night_chart(sleep_df, "sleepScore", "Sleep Score (0–100)", "Score", IV_CYAN)
-                if "hrv" in sleep_df.columns and sleep_df["hrv"].notna().any():
-                    _render_single_night_chart(sleep_df, "hrv", "Heart Rate Variability (HRV)", "ms", IV_PURPLE)
-            with col_b:
                 if "sleep_hrs" in sleep_df.columns and sleep_df["sleep_hrs"].notna().any():
-                    _render_single_night_chart(sleep_df, "sleep_hrs", "Time Asleep", "hrs", IV_PURPLE, as_bars=True)
-                if "restingHR" in sleep_df.columns and sleep_df["restingHR"].notna().any():
-                    _render_single_night_chart(sleep_df, "restingHR", "Resting Heart Rate", "bpm", IV_PINK)
+                    _render_single_night_chart(sleep_df, "sleep_hrs", "Time Asleep", "hrs", IV_CYAN, as_bars=True)
+                if "Energy (1-5)" in sleep_df.columns and sleep_df["Energy (1-5)"].notna().any():
+                    _render_single_night_chart(sleep_df, "Energy (1-5)", "Morning Energy (1–5)", "Level", "#34d399")
+            with col_b:
+                if "sleepScore" in sleep_df.columns and sleep_df["sleepScore"].notna().any():
+                    _render_single_night_chart(sleep_df, "sleepScore", "Sleep Score (0–100)", "Score", IV_PURPLE)
+                if "Soreness (1-5)" in sleep_df.columns and sleep_df["Soreness (1-5)"].notna().any():
+                    _render_single_night_chart(sleep_df, "Soreness (1-5)", "Soreness (1–5)", "Level", IV_PINK)
         else:
             st.info("No night-by-night sleep records yet. Once synced or logged in Notion, each recovery metric gets its own clean trend chart here.")
 
-        # Daily Training Load for context (matching example page)
+        # Daily Training Load for context
         if not daily_load_df.empty:
             st.markdown('<div class="section-title">Daily Training Load (Context)</div>', unsafe_allow_html=True)
             ld = daily_load_df.tail(45).copy()
             fig_ld = go.Figure()
             fig_ld.add_trace(go.Bar(x=pd.to_datetime(ld["Date_dt"]), y=ld["load"], name="Daily Load", marker=dict(color=IV_CYAN, opacity=0.65)))
-            fig_ld.update_layout(title="Training Load by Day (Hard days dip HRV & lift Resting HR)", xaxis_title="", yaxis_title="Load", showlegend=False)
+            fig_ld.update_layout(title="Training Load by Day", xaxis_title="", yaxis_title="Load", showlegend=False)
             st.plotly_chart(style_plotly(fig_ld, 240, legend_top=False), use_container_width=True)
 
         if not sleep_df.empty:
             st.markdown('<div class="section-title">Recent Nights</div>', unsafe_allow_html=True)
             disp_s = sleep_df.sort_values("Date_dt", ascending=False).head(14).copy()
             disp_s["Date"] = disp_s["Date_dt"].apply(lambda d: d.strftime("%a, %d %b") if pd.notna(d) else "—")
-            keep = [c for c in ["Date", "sleep_hrs", "sleepScore", "restingHR", "hrv", "Energy (1-5)", "Soreness (1-5)"] if c in disp_s.columns]
-            st.dataframe(disp_s[keep].rename(columns={"sleep_hrs": "Asleep (hrs)", "sleepScore": "Score", "restingHR": "Resting HR", "hrv": "HRV (ms)"}), use_container_width=True, hide_index=True)
+            keep = [c for c in ["Date", "sleep_hrs", "sleepScore", "Energy (1-5)", "Soreness (1-5)"] if c in disp_s.columns]
+            st.dataframe(disp_s[keep].rename(columns={"sleep_hrs": "Asleep (hrs)", "sleepScore": "Score"}), use_container_width=True, hide_index=True)
 
-        st.markdown('<div class="iv-footnote">Hard training, late meals, stress, and illness all shift HRV and Resting HR — treat single nights as signals and watch the 7-night line.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="iv-footnote">Hard training, late meals, stress, and poor sleep all show up in energy and soreness — treat single nights as signals and watch the 7-night line.</div>', unsafe_allow_html=True)
 
     # =========================================================================
     # TAB 3: RACE BUILD-UP (mirrors intervals.icu/connector/examples/race-build-up/)
@@ -308,8 +326,19 @@ def render(ctx: dict) -> None:
                     mix.columns = ["Activity", "Minutes"]
                     fig_mix = px.pie(mix, names="Activity", values="Minutes", hole=0.55, title="All Training Mix (Intervals.icu)", color_discrete_sequence=[IV_CYAN, IV_PURPLE, IV_PINK, "#34d399", "#fbbf24"])
                     st.plotly_chart(style_plotly(fig_mix, 260, legend_top=False), use_container_width=True)
+                elif not c_runs_df.empty and "Workout Type" in c_runs_df.columns:
+                    done_rows = c_runs_df[(c_runs_df.get("Done", False) == True) | (c_runs_df.get("Effective km", 0).fillna(0) > 0)]
+                    if not done_rows.empty:
+                        mix = done_rows.groupby("Workout Type", as_index=False).size()
+                        mix.columns = ["Workout Type", "Sessions"]
+                        fig_mix = px.pie(mix, names="Workout Type", values="Sessions", hole=0.55, title="Completed Training Mix (Notion)", color_discrete_sequence=[IV_CYAN, IV_PURPLE, IV_PINK, "#34d399", "#fbbf24"])
+                        st.plotly_chart(style_plotly(fig_mix, 260, legend_top=False), use_container_width=True)
+                    elif iv_connected:
+                        st.info("Intervals.icu is connected, but Strava blocks forwarding Strava-imported activities via API. Log workouts in Notion (or connect a watch app directly to Intervals.icu) to see your mix here.")
+                elif iv_connected:
+                    st.info("Intervals.icu is connected, but Strava blocks forwarding Strava-imported activities via API. Connect a watch app directly to Intervals.icu or log workouts in Notion.")
                 else:
-                    st.info("Connect **Intervals.icu** to see your multisport training mix.")
+                    st.info("Add **INTERVALS_ATHLETE_ID** and **INTERVALS_API_KEY** in Secrets to sync Intervals.icu.")
 
         if not c_weekly_df.empty:
             with st.expander("📅 All 24 Weekly Mileage Targets (Sum = 1,400 km Pre-Race)", expanded=False):
