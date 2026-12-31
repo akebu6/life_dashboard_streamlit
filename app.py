@@ -168,7 +168,7 @@ latest_recovery: dict = {}
 effective_km_by_date: dict = {}
 
 if not c_runs_df.empty:
-    for rcol in ["Actual km", "Planned km", "Sleep (hrs)", "Sleep Score", "Soreness (1-5)", "Energy (1-5)", "Steps"]:
+    for rcol in ["Actual km", "Planned km", "Sleep (hrs)", "Sleep Score", "Soreness (1-5)", "Energy (1-5)", "Steps", "Avg HR (bpm)"]:
         if rcol in c_runs_df.columns:
             c_runs_df[rcol] = pd.to_numeric(c_runs_df[rcol], errors="coerce")
     if "Date" in c_runs_df.columns:
@@ -303,14 +303,41 @@ if not iv_runs_df.empty:
 elif not c_runs_df.empty and "Effective km" in c_runs_df.columns:
     done_n = c_runs_df[(c_runs_df["Effective km"] > 0) | (c_runs_df.get("Done", False) == True)].sort_values("Date_dt", ascending=False).head(10)
     if not done_n.empty:
+        def _parse_time_sec(val) -> float:
+            if pd.isna(val) or not str(val).strip():
+                return 0.0
+            s = str(val).strip().lower()
+            if ":" in s:
+                parts = [p for p in s.split(":") if p.isdigit()]
+                if len(parts) == 3:
+                    return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+                if len(parts) == 2:
+                    return int(parts[0]) * 60 + int(parts[1])
+            try:
+                return float(s) * 60.0
+            except Exception:
+                return 0.0
+
+        def _fmt_pace_row(r: pd.Series) -> str:
+            p = r.get("Pace (/km)")
+            if pd.notna(p) and str(p).strip():
+                txt = str(p).strip()
+                return txt if "/km" in txt else f"{txt} /km"
+            sec = _parse_time_sec(r.get("Time"))
+            km = float(r.get("Effective km") or 0.0)
+            if sec > 0 and km > 0.1:
+                m, sc = divmod(int(round(sec / km)), 60)
+                return f"{m}:{sc:02d} /km"
+            return "—"
+
         recent_runs_df = pd.DataFrame(
             {
                 "Date": done_n["Date_dt"].apply(lambda d: d.strftime("%a, %d %b") if pd.notna(d) else "—"),
                 "Name": done_n.get("Session", "Run"),
                 "Distance": done_n["Effective km"].apply(lambda x: f"{x:.1f} km"),
-                "Time": "—",
-                "Pace": "—",
-                "Heart rate": "—",
+                "Time": done_n["Time"].apply(lambda v: str(v).strip() if pd.notna(v) and str(v).strip() else "—") if "Time" in done_n.columns else "—",
+                "Pace": done_n.apply(_fmt_pace_row, axis=1),
+                "Heart rate": done_n["Avg HR (bpm)"].apply(lambda h: f"{int(round(h))} bpm" if pd.notna(h) else "—") if "Avg HR (bpm)" in done_n.columns else "—",
                 "Source": done_n.get("Distance Source", "Notion"),
             }
         )
@@ -380,6 +407,29 @@ if not steps_df.empty:
     steps_overall = int(steps_df["steps"].sum())
     steps_avg = int(round(steps_df["steps"].mean()))
 
+# ---------------- Smart Coach Context (TSB + Remaining Week Planned km) ----------------
+target_day = today
+target_is_long_run = False
+remaining_week_planned_km = 0.0
+cur_week_start = today - timedelta(days=today.weekday())
+cur_week_end = cur_week_start + timedelta(days=6)
+if not c_runs_df.empty and "Date_dt" in c_runs_df.columns and "Planned km" in c_runs_df.columns:
+    if today_done:
+        up_rows = c_runs_df[c_runs_df["Date_dt"] > today]
+        if not up_rows.empty:
+            target_day = up_rows.iloc[0]["Date_dt"]
+            target_is_long_run = "Long Run" in str(up_rows.iloc[0].get("Workout Type", ""))
+    else:
+        tr_rows = c_runs_df[c_runs_df["Date_dt"] == today]
+        if not tr_rows.empty:
+            target_is_long_run = "Long Run" in str(tr_rows.iloc[0].get("Workout Type", ""))
+    rem_mask = c_runs_df["Date_dt"].apply(
+        lambda d: (target_day <= d <= cur_week_end) if pd.notna(d) else False
+    )
+    remaining_week_planned_km = float(c_runs_df.loc[rem_mask, "Planned km"].fillna(0.0).sum())
+
+latest_tsb = float(pmc_df["tsb"].iloc[-1]) if not pmc_df.empty and "tsb" in pmc_df.columns and pd.notna(pmc_df["tsb"].iloc[-1]) else None
+
 # ---------------- Shared Context & Render ----------------
 ctx = {
     "today": today,
@@ -439,6 +489,9 @@ ctx = {
     "sleep_df": sleep_df,
     "daily_load_df": daily_load_df,
     "pmc_df": pmc_df,
+    "latest_tsb": latest_tsb,
+    "remaining_week_planned_km": remaining_week_planned_km,
+    "target_is_long_run": target_is_long_run,
     "pmc_source": pmc_source,
     "steps_df": steps_df,
     "steps_today": steps_today,

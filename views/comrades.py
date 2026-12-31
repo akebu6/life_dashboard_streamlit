@@ -13,7 +13,7 @@ IV_PURPLE = "#A598FF"
 IV_PINK = "#FF4D7D"
 
 
-def _render_readiness_adjuster(today_planned_km: float, latest_recovery: dict, heading: str) -> None:
+def _render_readiness_adjuster(today_planned_km: float, latest_recovery: dict, heading: str, coach_ctx: dict) -> None:
     adj_col_l, adj_col_r = st.columns([1.2, 1.0])
     with adj_col_l:
         sl_def = float(latest_recovery.get("sleep_hrs") or 7.2)
@@ -30,7 +30,18 @@ def _render_readiness_adjuster(today_planned_km: float, latest_recovery: dict, h
         in_energy = sc4.slider("Energy (1–5)", 1, 5, min(max(en_def, 1), 5))
         in_soreness = sc5.slider("Soreness (1–5)", 1, 5, min(max(so_def, 1), 5))
 
-    adj = compute_readiness_adjustment(in_planned, in_sleep_hrs, in_sleep_score, in_energy, in_soreness)
+    adj = compute_readiness_adjustment(
+        in_planned,
+        in_sleep_hrs,
+        in_sleep_score,
+        in_energy,
+        in_soreness,
+        tsb=coach_ctx.get("tsb"),
+        week_logged_km=coach_ctx.get("week_logged_km"),
+        week_target_km=coach_ctx.get("week_target_km"),
+        remaining_week_planned_km=coach_ctx.get("remaining_week_planned_km"),
+        is_long_run=coach_ctx.get("is_long_run", False),
+    )
     with adj_col_r:
         score_str = f"{adj['score']}/100" if adj["score"] is not None else "—"
         if in_planned <= 0:
@@ -59,10 +70,13 @@ def _render_readiness_adjuster(today_planned_km: float, latest_recovery: dict, h
                 ),
                 unsafe_allow_html=True,
             )
+            reason_html = "".join(f"<li style='margin:0.15rem 0;'>{r}</li>" for r in adj.get("reasons", []))
             st.markdown(
                 f'<div class="insight-card" style="border-left-color:{adj["color"]};">'
-                f'<div class="insight-kicker">Coaching Call</div>'
-                f'<div class="insight-text">{adj["advice"]}</div></div>',
+                f'<div class="insight-kicker">Smart Coach Call</div>'
+                f'<div class="insight-text">{adj["advice"]}'
+                f'<ul style="margin:0.4rem 0 0 1.1rem;padding:0;color:#9e9eb8;font-size:0.82rem;">{reason_html}</ul>'
+                f'</div></div>',
                 unsafe_allow_html=True,
             )
 
@@ -167,7 +181,14 @@ def render(ctx: dict) -> None:
 
         # Collapsible Readiness Adjuster + Steps History so the page stays breathable
         with st.expander("🎯 Early-Morning Readiness Adjuster (How Far Should I Run?)", expanded=not today_done):
-            _render_readiness_adjuster(tomorrow_planned_km if today_done else today_planned_km, latest_recovery, "Tomorrow Preview" if today_done else "Recommended Today")
+            coach_ctx = {
+                "tsb": ctx.get("latest_tsb"),
+                "week_logged_km": week_logged_km,
+                "week_target_km": week_target_km,
+                "remaining_week_planned_km": ctx.get("remaining_week_planned_km"),
+                "is_long_run": ctx.get("target_is_long_run", False),
+            }
+            _render_readiness_adjuster(tomorrow_planned_km if today_done else today_planned_km, latest_recovery, "Tomorrow Preview" if today_done else "Recommended Today", coach_ctx)
 
         with st.expander(f"👣 Steps History — Daily, Weekly & Overall ({steps_overall:,} total)", expanded=False):
             s1, s2, s3, s4 = st.columns(4)
@@ -347,5 +368,5 @@ def render(ctx: dict) -> None:
 
         if not c_runs_df.empty:
             with st.expander("📋 Full Notion Daily Run Log (Auto vs. Override)", expanded=False):
-                show_cols = [c for c in ["Date", "Session", "Week", "Workout Type", "Planned km", "Actual km", "Auto km (Strava)", "Distance Source", "Done", "Steps", "Sleep (hrs)", "Sleep Score", "Shoe Pair", "Purpose / Notes"] if c in c_runs_df.columns]
+                show_cols = [c for c in ["Date", "Session", "Week", "Workout Type", "Planned km", "Actual km", "Auto km (Strava)", "Distance Source", "Done", "Time", "Pace (/km)", "Avg HR (bpm)", "Steps", "Sleep (hrs)", "Sleep Score", "Shoe Pair", "Purpose / Notes"] if c in c_runs_df.columns]
                 st.dataframe(c_runs_df[show_cols], use_container_width=True, hide_index=True)
