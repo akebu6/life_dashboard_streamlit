@@ -1,57 +1,19 @@
 import pandas as pd
+import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from config import COMRADES_GOAL_KM, EXAMS_END, EXAMS_START, MONTH_ORDER, SHOE_RETIRE_KM
+from config import COMRADES_DATE, COMRADES_GOAL_KM, EXAMS_END, EXAMS_START, MONTH_ORDER, SHOE_RETIRE_KM
 from metrics import compute_readiness_adjustment
-from styles import kpi_card, progress_bar, style_plotly
+from styles import headline_card, kpi_card, progress_bar, style_plotly
+
+# Intervals.icu example palette: Cyan, Lavender, Pink
+IV_CYAN = "#22D3EE"
+IV_PURPLE = "#A598FF"
+IV_PINK = "#FF4D7D"
 
 
-def render(ctx: dict) -> None:
-    today = ctx["today"]
-    comrades_days = ctx["comrades_days"]
-    c_weekly_df = ctx["c_weekly_df"]
-    c_runs_df = ctx["c_runs_df"]
-    comrades_logged_km = ctx["comrades_logged_km"]
-    week_logged_km = ctx["week_logged_km"]
-    week_target_km = ctx["week_target_km"]
-    month_logged_km = ctx["month_logged_km"]
-    month_target_km = ctx["month_target_km"]
-    easy_pct = ctx["easy_pct"]
-    quality_pct = ctx["quality_pct"]
-    today_session_html = ctx["today_session_html"]
-    today_planned_km = ctx["today_planned_km"]
-    latest_recovery = ctx["latest_recovery"]
-
-    st.markdown(
-        f'<div class="insight-card" style="border-left-color:#10b981; margin-bottom:0.9rem;">'
-        f'<div class="insight-kicker">Today\'s Prescribed Session · {today.strftime("%a, %b %d, %Y")}</div>'
-        f'<div class="insight-text">{today_session_html}</div></div>',
-        unsafe_allow_html=True,
-    )
-
-    c_pct = min((comrades_logged_km / COMRADES_GOAL_KM) * 100.0, 100.0)
-    w_pct = min((week_logged_km / week_target_km) * 100.0, 100.0) if week_target_km else 0.0
-    m_pct = min((month_logged_km / month_target_km) * 100.0, 100.0) if month_target_km else 0.0
-
-    r1, r2, r3, r4 = st.columns(4)
-    r1.markdown(kpi_card("Overall Pre-Race", f"{comrades_logged_km:.0f} / 1,400 km", f"{c_pct:.1f}% · {comrades_days}d to race", "pill-green"), unsafe_allow_html=True)
-    r2.markdown(kpi_card("This Week", f"{week_logged_km:.1f} / {week_target_km:.0f} km", f"{w_pct:.0f}% of weekly goal", "pill-indigo"), unsafe_allow_html=True)
-    r3.markdown(kpi_card(f"{today.strftime('%b %Y')} Target", f"{month_logged_km:.1f} / {month_target_km:.0f} km", f"{m_pct:.0f}% of monthly goal", "pill-amber"), unsafe_allow_html=True)
-    guardrail_txt = f"{easy_pct:.0f}% Easy / {quality_pct:.0f}% Quality" if comrades_logged_km > 0 else "Goal: ~80% Easy / 20% Quality"
-    r4.markdown(kpi_card("Zero-Junk Guardrail", guardrail_txt, "Log RPE in Notion", "pill-cyan"), unsafe_allow_html=True)
-
-    st.markdown(
-        progress_bar(
-            "1,400 km Pre-Race Target Progress (Dec 28, 2026 – Jun 12, 2027)",
-            f"{comrades_logged_km:.1f} / 1,400 km ({c_pct:.1f}%)",
-            c_pct,
-        ),
-        unsafe_allow_html=True,
-    )
-
-    # ---------------- Auto-Regulated Readiness Run Adjuster ----------------
-    st.markdown('<div class="section-title">🎯 Readiness-Adjusted Run Distance (Train by How You Feel)</div>', unsafe_allow_html=True)
+def _render_readiness_adjuster(today_planned_km: float, latest_recovery: dict, heading: str) -> None:
     adj_col_l, adj_col_r = st.columns([1.2, 1.0])
     with adj_col_l:
         sl_def = float(latest_recovery.get("sleep_hrs") or 7.2)
@@ -73,7 +35,7 @@ def render(ctx: dict) -> None:
         score_str = f"{adj['score']}/100" if adj["score"] is not None else "—"
         st.markdown(
             kpi_card(
-                f"Recommended Today · Readiness {score_str}",
+                f"{heading} · Readiness {score_str}",
                 f"{adj['adjusted_km']:.1f} km",
                 f"{adj['tier']} ({int(adj['multiplier']*100)}% of {in_planned:.1f} km)",
                 adj["pill_cls"],
@@ -87,105 +49,274 @@ def render(ctx: dict) -> None:
             unsafe_allow_html=True,
         )
 
-    if c_weekly_df.empty and c_runs_df.empty:
-        st.info("Share **Comrades 2027 — Mileage & Daily Run Tracker** with your **Life Dashboard** Notion integration to pull live km logs and targets.")
 
-    # Weekly Actual vs Target + Monthly Actual vs Target
-    if not c_weekly_df.empty:
-        wc_l, wc_r = st.columns([1.45, 1.0])
-        with wc_l:
-            fig_w = go.Figure()
-            fig_w.add_trace(go.Bar(x=c_weekly_df["Week"].apply(lambda x: str(x).split(" ")[0]), y=c_weekly_df["Target km"], name="Target km", marker=dict(color="rgba(148,163,184,0.28)", line=dict(color="rgba(148,163,184,0.45)", width=1))))
-            fig_w.add_trace(go.Bar(x=c_weekly_df["Week"].apply(lambda x: str(x).split(" ")[0]), y=c_weekly_df["Actual km"], name="Logged km", marker=dict(color="#10b981")))
-            fig_w.update_layout(title="24-Week Mileage Plan: Target vs. Logged", barmode="overlay", xaxis_title="", yaxis_title="km")
-            st.plotly_chart(style_plotly(fig_w, 340, legend_top=True), use_container_width=True)
-        with wc_r:
-            m_agg = c_weekly_df.groupby("Month", as_index=False)[["Target km", "Actual km"]].sum()
-            m_agg["ord"] = m_agg["Month"].apply(lambda x: MONTH_ORDER.index(x) if x in MONTH_ORDER else 99)
-            m_agg = m_agg.sort_values("ord").drop(columns=["ord"])
-            fig_mo = go.Figure()
-            fig_mo.add_trace(go.Bar(x=m_agg["Month"], y=m_agg["Target km"], name="Target km", marker=dict(color="rgba(99,102,241,0.35)")))
-            fig_mo.add_trace(go.Bar(x=m_agg["Month"], y=m_agg["Actual km"], name="Logged km", marker=dict(color="#6366f1")))
-            fig_mo.update_layout(title="Monthly Targets vs. Logged km", barmode="overlay", xaxis_title="", yaxis_title="km")
-            st.plotly_chart(style_plotly(fig_mo, 340, legend_top=True), use_container_width=True)
-
-    # Long-Run Build & Taper Curve
-    if not c_weekly_df.empty and "Week_dt" in c_weekly_df.columns:
-        lr_x = pd.to_datetime(c_weekly_df["Week_dt"])
-        lr_y = c_weekly_df["Long Run Target (km)"]
-        lr_phase = c_weekly_df.get("Phase", "")
+def _render_single_night_chart(df: pd.DataFrame, col: str, title: str, unit: str, color: str, as_bars: bool = False) -> None:
+    sub = df[["Date_dt", col]].dropna().copy()
+    if sub.empty:
+        return
+    sub["dt"] = pd.to_datetime(sub["Date_dt"])
+    sub["ma7"] = sub[col].rolling(7, min_periods=1).mean()
+    fig = go.Figure()
+    if as_bars:
+        fig.add_trace(go.Bar(x=sub["dt"], y=sub[col], name="Night", marker=dict(color=color, opacity=0.45), hovertemplate=f"<b>%{{x|%b %d}}</b><br>%{{y:.1f}} {unit}<extra></extra>"))
     else:
-        lr_x = pd.to_datetime(["2026-12-28","2027-01-04","2027-01-11","2027-01-18","2027-01-25","2027-02-01","2027-02-08","2027-02-15","2027-02-22","2027-03-01","2027-03-08","2027-03-15","2027-03-22","2027-03-29","2027-04-05","2027-04-12","2027-04-19","2027-04-26","2027-05-03","2027-05-10","2027-05-17","2027-05-24","2027-05-31","2027-06-07"])
-        lr_y = [10,12,14,12,16,18,21,24,26,18,28,32,34,22,36,42,46,24,52,56,24,16,8,89]
-        lr_phase = ["Project 50"]*7 + ["Build"]*8 + ["Peak"]*5 + ["Taper & Exams"]*4
+        fig.add_trace(go.Scatter(x=sub["dt"], y=sub[col], name="Night", mode="markers+lines", line=dict(color=color, width=1.4), marker=dict(size=5, color=color), opacity=0.55, hovertemplate=f"<b>%{{x|%b %d}}</b><br>%{{y:.1f}} {unit}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=sub["dt"], y=sub["ma7"], name="7-night avg", mode="lines", line=dict(color=color, width=2.8)))
+    fig.update_layout(title=title, xaxis_title="", yaxis_title=unit)
+    st.plotly_chart(style_plotly(fig, 260, legend_top=True), use_container_width=True)
 
-    fig_run = go.Figure()
-    fig_run.add_trace(
-        go.Scatter(
-            x=lr_x,
-            y=lr_y,
-            mode="lines+markers",
-            name="Long Run / Race",
-            line=dict(color="#10b981", width=3),
-            marker=dict(size=8, color="#34d399"),
-            fill="tozeroy",
-            fillcolor="rgba(16, 185, 129, 0.14)",
-            text=lr_phase,
-            hovertemplate="<b>%{x|%b %d, %Y}</b><br>%{y} km · %{text}<extra></extra>",
-        )
+
+def render(ctx: dict) -> None:
+    today = ctx["today"]
+    comrades_days = ctx["comrades_days"]
+    c_weekly_df = ctx["c_weekly_df"]
+    c_runs_df = ctx["c_runs_df"]
+    comrades_logged_km = ctx["comrades_logged_km"]
+    week_logged_km = ctx["week_logged_km"]
+    week_target_km = ctx["week_target_km"]
+    month_logged_km = ctx["month_logged_km"]
+    month_target_km = ctx["month_target_km"]
+    easy_pct = ctx["easy_pct"]
+    quality_pct = ctx["quality_pct"]
+    today_session_html = ctx["today_session_html"]
+    tomorrow_session_html = ctx.get("tomorrow_session_html", "")
+    today_planned_km = ctx["today_planned_km"]
+    today_done = ctx.get("today_done", False)
+    today_actual_km = ctx.get("today_actual_km", 0.0)
+    latest_recovery = ctx["latest_recovery"]
+    recent_runs_df = ctx.get("recent_runs_df", pd.DataFrame())
+    sleep_df = ctx.get("sleep_df", pd.DataFrame())
+    daily_load_df = ctx.get("daily_load_df", pd.DataFrame())
+    pmc_df = ctx.get("pmc_df", pd.DataFrame())
+    pmc_source = ctx.get("pmc_source", "Estimated from Notion logs")
+    steps_df = ctx.get("steps_df", pd.DataFrame())
+    steps_today = ctx.get("steps_today", 0)
+    steps_week = ctx.get("steps_week", 0)
+    steps_overall = ctx.get("steps_overall", 0)
+    steps_avg = ctx.get("steps_avg", 0)
+    steps_source = ctx.get("steps_source", "Notion Daily Run Log")
+    iv_connected = ctx.get("iv_connected", False)
+    iv_runs_count = ctx.get("iv_runs_count", 0)
+    iv_runs_km = ctx.get("iv_runs_km", 0.0)
+    iv_activities_df = ctx.get("iv_activities_df", pd.DataFrame())
+
+    # Clean 3-tab layout inspired by Intervals.icu example pages — zero crowding!
+    sub_runner, sub_sleep, sub_race = st.tabs(
+        ["🏃 Runner's Page", "😴 Sleep & Recovery", "🏔️ Race Build-Up"]
     )
-    fig_run.add_shape(type="rect", x0=EXAMS_START.isoformat(), x1=EXAMS_END.isoformat(), y0=0, y1=1, xref="x", yref="paper", fillcolor="rgba(99, 102, 241, 0.22)", line_width=0, layer="below")
-    fig_run.add_annotation(x=EXAMS_START.isoformat(), y=1.0, xref="x", yref="paper", text="Master's Exams", showarrow=False, xanchor="left", yanchor="top", font=dict(color="#a5b4fc", size=12), yshift=-6)
-    fig_run.add_shape(type="line", x0=today.isoformat(), x1=today.isoformat(), y0=0, y1=1, xref="x", yref="paper", line=dict(color="#f59e0b", width=2, dash="dash"))
-    fig_run.add_annotation(x=today.isoformat(), y=1.0, xref="x", yref="paper", text="Today", showarrow=False, xanchor="left", yanchor="top", font=dict(color="#fbbf24", size=12), xshift=5, yshift=-6)
-    fig_run.update_layout(title="Long-Run Build & Taper Curve (Peak Before Master's Exams)", xaxis_title="", yaxis_title="Distance (km)", showlegend=False)
-    st.plotly_chart(style_plotly(fig_run, 330, legend_top=True), use_container_width=True)
 
-    # Recovery & Shoe Rotation
-    if not c_runs_df.empty:
-        rec_cols = [c for c in ["Sleep (hrs)", "Sleep Score", "Soreness (1-5)", "Energy (1-5)"] if c in c_runs_df.columns]
-        rec_df = c_runs_df.dropna(subset=rec_cols, how="all").copy() if rec_cols else pd.DataFrame()
-        has_shoes = "Shoe Pair" in c_runs_df.columns and "Actual km" in c_runs_df.columns and c_runs_df["Shoe Pair"].notna().any()
+    # =========================================================================
+    # TAB 1: RUNNER'S PAGE (mirrors intervals.icu/connector/examples/runner/)
+    # =========================================================================
+    with sub_runner:
+        if iv_connected and iv_runs_count > 0:
+            big_val = f"{iv_runs_km:.1f} km"
+            sub_txt = f"<b>{iv_runs_count} runs</b> auto-synced from Strava via Intervals.icu · {today_session_html}"
+        elif today_done:
+            big_val = f"{today_actual_km:.1f} km today" if today_actual_km > 0 else "Today complete"
+            tmrw = f" · Up next: {tomorrow_session_html}" if tomorrow_session_html else ""
+            sub_txt = f"{today_session_html}{tmrw}"
+        else:
+            big_val = f"{today_planned_km:.0f} km planned" if today_planned_km > 0 else "Recovery / Strength"
+            sub_txt = today_session_html
 
-        rc_l, rc_r = st.columns([1.25, 1.0])
-        with rc_l:
-            if not rec_df.empty and "Date_dt" in rec_df.columns:
-                fig_rec = go.Figure()
-                if "Sleep (hrs)" in rec_df.columns:
-                    fig_rec.add_trace(go.Scatter(x=rec_df["Date_dt"], y=rec_df["Sleep (hrs)"], name="Sleep (hrs)", mode="lines+markers", line=dict(color="#06b6d4", width=2.5)))
-                if "Energy (1-5)" in rec_df.columns:
-                    fig_rec.add_trace(go.Scatter(x=rec_df["Date_dt"], y=rec_df["Energy (1-5)"], name="Energy (1–5)", mode="lines+markers", line=dict(color="#10b981", width=2.5)))
-                if "Soreness (1-5)" in rec_df.columns:
-                    fig_rec.add_trace(go.Scatter(x=rec_df["Date_dt"], y=rec_df["Soreness (1-5)"], name="Soreness (1–5)", mode="lines+markers", line=dict(color="#f43f5e", width=2.5, dash="dot")))
-                fig_rec.update_layout(title="Recovery Signals Over Time", xaxis_title="", yaxis_title="")
-                st.plotly_chart(style_plotly(fig_rec, 290, legend_top=True), use_container_width=True)
+        st.markdown(headline_card(f"Runner's Page · {today.strftime('%a, %b %d, %Y')}", big_val, sub_txt), unsafe_allow_html=True)
+
+        # Compact key tiles
+        k1, k2, k3, k4 = st.columns(4)
+        w_pct = min((week_logged_km / week_target_km) * 100.0, 100.0) if week_target_km else 0.0
+        m_pct = min((month_logged_km / month_target_km) * 100.0, 100.0) if month_target_km else 0.0
+        k1.markdown(kpi_card("This Week", f"{week_logged_km:.1f} km", f"{w_pct:.0f}% of {week_target_km:.0f} km", "pill-cyan"), unsafe_allow_html=True)
+        k2.markdown(kpi_card(today.strftime("%b %Y"), f"{month_logged_km:.1f} km", f"{m_pct:.0f}% of {month_target_km:.0f} km", "pill-indigo"), unsafe_allow_html=True)
+        k3.markdown(kpi_card("Comrades Total", f"{comrades_logged_km:.0f} / 1,400", f"{comrades_days} days left", "pill-green"), unsafe_allow_html=True)
+        k4.markdown(kpi_card("Today's Steps", f"{steps_today:,}", f"Wk: {steps_week:,} · Avg: {steps_avg:,}", "pill-amber"), unsafe_allow_html=True)
+
+        # Main Chart: Running distance by week, km
+        if not c_weekly_df.empty:
+            vis_w = c_weekly_df.head(16).copy()
+            fig_wk = go.Figure()
+            fig_wk.add_trace(go.Bar(x=vis_w["Week"].apply(lambda x: str(x).split(" ")[0]), y=vis_w["Target km"], name="Target km", marker=dict(color="rgba(158,158,184,0.22)")))
+            fig_wk.add_trace(go.Bar(x=vis_w["Week"].apply(lambda x: str(x).split(" ")[0]), y=vis_w["Actual km"], name="Logged km (auto + Notion)", marker=dict(color=IV_CYAN)))
+            fig_wk.update_layout(title="Running Distance by Week (km)", barmode="overlay", xaxis_title="", yaxis_title="km")
+            st.plotly_chart(style_plotly(fig_wk, 330, legend_top=True), use_container_width=True)
+
+        # Clean Last 10 Runs Table (mirrors Intervals.icu Runner's page)
+        st.markdown('<div class="section-title">Last 10 Runs</div>', unsafe_allow_html=True)
+        if not recent_runs_df.empty:
+            st.dataframe(recent_runs_df, use_container_width=True, hide_index=True)
+        else:
+            st.info("Once a run syncs from **Strava → Intervals.icu** (or you log one in Notion), your recent runs with distance, time, pace, and heart rate appear here automatically.")
+
+        # Collapsible Readiness Adjuster + Steps History so the page stays breathable
+        with st.expander("🎯 Early-Morning Readiness Adjuster (How Far Should I Run?)", expanded=not today_done):
+            _render_readiness_adjuster(today_planned_km, latest_recovery, "Tomorrow Preview" if today_done else "Recommended Today")
+
+        with st.expander(f"👣 Steps History — Daily, Weekly & Overall ({steps_overall:,} total)", expanded=False):
+            s1, s2, s3, s4 = st.columns(4)
+            s1.markdown(kpi_card("Today", f"{steps_today:,}", today.strftime("%b %d"), "pill-cyan"), unsafe_allow_html=True)
+            s2.markdown(kpi_card("This Week", f"{steps_week:,}", "Mon–Sun", "pill-indigo"), unsafe_allow_html=True)
+            s3.markdown(kpi_card("Overall", f"{steps_overall:,}", steps_source, "pill-green"), unsafe_allow_html=True)
+            s4.markdown(kpi_card("Daily Avg", f"{steps_avg:,}", "Logged days", "pill-amber"), unsafe_allow_html=True)
+            if not steps_df.empty:
+                recent_steps = steps_df.tail(30).copy()
+                fig_steps = go.Figure()
+                bar_colors = [IV_CYAN if v >= 10000 else IV_PURPLE for v in recent_steps["steps"]]
+                fig_steps.add_trace(go.Bar(x=pd.to_datetime(recent_steps["Date_dt"]), y=recent_steps["steps"], marker=dict(color=bar_colors), hovertemplate="<b>%{x|%b %d}</b><br>%{y:,} steps<extra></extra>"))
+                fig_steps.add_shape(type="line", x0=0, x1=1, y0=10000, y1=10000, xref="paper", yref="y", line=dict(color=IV_PINK, width=1.6, dash="dash"))
+                fig_steps.add_annotation(x=1.0, y=10000, xref="paper", yref="y", text="10k goal", showarrow=False, xanchor="right", yanchor="bottom", font=dict(color=IV_PINK, size=11))
+                fig_steps.update_layout(title="Daily Steps (Last 30 Logged Days)", xaxis_title="", yaxis_title="Steps", showlegend=False)
+                st.plotly_chart(style_plotly(fig_steps, 260, legend_top=False), use_container_width=True)
             else:
-                st.info("Log **Sleep (hrs)**, **Sleep Score**, **Soreness**, or **Energy** in Notion to plot recovery trends.")
+                st.info("Log daily **Steps** in Notion or connect **Health Sync → Intervals.icu** to populate your daily trend.")
 
-        with rc_r:
-            if has_shoes:
-                shoe_df = c_runs_df.dropna(subset=["Shoe Pair"]).groupby("Shoe Pair", as_index=False)["Actual km"].sum().sort_values("Actual km", ascending=True)
-                fig_sh = go.Figure()
-                fig_sh.add_trace(go.Bar(y=shoe_df["Shoe Pair"], x=shoe_df["Actual km"], orientation="h", marker=dict(color="#6366f1"), hovertemplate="<b>%{y}</b><br>%{x:.1f} km<extra></extra>"))
-                fig_sh.add_vline(x=SHOE_RETIRE_KM, line_dash="dash", line_color="#f59e0b")
-                fig_sh.add_annotation(x=SHOE_RETIRE_KM, y=1.0, xref="x", yref="paper", text=f"Retire ~{int(SHOE_RETIRE_KM)} km", showarrow=False, xanchor="right", yanchor="top", font=dict(color="#fbbf24", size=11))
-                fig_sh.update_layout(title="Shoe Pair Mileage (km)", xaxis_title="", yaxis_title="", showlegend=False)
-                st.plotly_chart(style_plotly(fig_sh, 290, legend_top=False), use_container_width=True)
-            else:
-                st.info(f"Select a **Shoe Pair** when logging runs in Notion to track rotation km (warning at ~{int(SHOE_RETIRE_KM)} km).")
+        st.markdown('<div class="iv-footnote">Distances automatically pull from Strava → Intervals.icu. If you ever manually enter a value in Notion\'s <b>Actual km</b> column, your Notion value takes priority as an override.</div>', unsafe_allow_html=True)
 
-        st.markdown('<div class="section-title">Upcoming & Recent Daily Run Log</div>', unsafe_allow_html=True)
-        show_cols = [
-            c
-            for c in [
-                "Date", "Session", "Week", "Workout Type", "Planned km", "Actual km", "Done",
-                "Effort / RPE", "Sleep (hrs)", "Sleep Score", "Soreness (1-5)", "Energy (1-5)", "Niggle Notes", "Shoe Pair", "Purpose / Notes"
-            ]
-            if c in c_runs_df.columns
-        ]
-        st.dataframe(c_runs_df[show_cols], use_container_width=True, hide_index=True)
+    # =========================================================================
+    # TAB 2: SLEEP & RECOVERY (mirrors intervals.icu/connector/examples/sleep-recovery/)
+    # =========================================================================
+    with sub_sleep:
+        latest_sc = latest_recovery.get("sleep_score")
+        latest_sl = latest_recovery.get("sleep_hrs")
+        latest_rhr = latest_recovery.get("resting_hr")
+        latest_hrv = latest_recovery.get("hrv")
 
-    if not c_weekly_df.empty:
-        with st.expander("All 24 Weekly Mileage Targets (Sum = 1,400 km Pre-Race)", expanded=False):
-            w_cols = [c for c in ["Week", "Month", "Phase", "Target km", "Actual km", "Long Run Target (km)", "Key Focus"] if c in c_weekly_df.columns]
-            st.dataframe(c_weekly_df[w_cols], use_container_width=True, hide_index=True)
+        if latest_sc is not None and pd.notna(latest_sc):
+            hl_big = f"Sleep Score {int(round(float(latest_sc)))} / 100"
+            hl_sub = f"Latest sleep & recovery snapshot · Time asleep: <b>{float(latest_sl):.1f} hrs</b>" if latest_sl and pd.notna(latest_sl) else "Latest sleep & recovery snapshot."
+        elif latest_sl is not None and pd.notna(latest_sl):
+            hl_big = f"{float(latest_sl):.1f} hrs asleep"
+            hl_sub = "Log Sleep Score, Resting HR, or HRV (or sync via Health Sync → Intervals.icu) to fill all four recovery cards."
+        else:
+            hl_big = "Recovery Ready"
+            hl_sub = "Log sleep & energy in Notion — or bridge Samsung Health with <b>Health Sync → Intervals.icu</b> — to track night-by-night trends."
+
+        st.markdown(headline_card("Sleep & Recovery", hl_big, hl_sub), unsafe_allow_html=True)
+
+        rc1, rc2, rc3, rc4 = st.columns(4)
+        rc1.markdown(kpi_card("HRV", f"{float(latest_hrv):.0f} ms" if latest_hrv and pd.notna(latest_hrv) else "—", "Higher is better", "pill-cyan"), unsafe_allow_html=True)
+        rc2.markdown(kpi_card("Resting HR", f"{float(latest_rhr):.0f} bpm" if latest_rhr and pd.notna(latest_rhr) else "—", "Lower is better", "pill-indigo"), unsafe_allow_html=True)
+        rc3.markdown(kpi_card("Sleep Score", f"{int(round(float(latest_sc)))}" if latest_sc and pd.notna(latest_sc) else "—", "Out of 100", "pill-pink"), unsafe_allow_html=True)
+        rc4.markdown(kpi_card("Time Asleep", f"{float(latest_sl):.1f} h" if latest_sl and pd.notna(latest_sl) else "—", "Last night", "pill-green"), unsafe_allow_html=True)
+
+        if not sleep_df.empty and "Date_dt" in sleep_df.columns:
+            col_a, col_b = st.columns(2)
+            with col_a:
+                if "sleepScore" in sleep_df.columns and sleep_df["sleepScore"].notna().any():
+                    _render_single_night_chart(sleep_df, "sleepScore", "Sleep Score (0–100)", "Score", IV_CYAN)
+                if "hrv" in sleep_df.columns and sleep_df["hrv"].notna().any():
+                    _render_single_night_chart(sleep_df, "hrv", "Heart Rate Variability (HRV)", "ms", IV_PURPLE)
+            with col_b:
+                if "sleep_hrs" in sleep_df.columns and sleep_df["sleep_hrs"].notna().any():
+                    _render_single_night_chart(sleep_df, "sleep_hrs", "Time Asleep", "hrs", IV_PURPLE, as_bars=True)
+                if "restingHR" in sleep_df.columns and sleep_df["restingHR"].notna().any():
+                    _render_single_night_chart(sleep_df, "restingHR", "Resting Heart Rate", "bpm", IV_PINK)
+        else:
+            st.info("No night-by-night sleep records yet. Once synced or logged in Notion, each recovery metric gets its own clean trend chart here.")
+
+        # Daily Training Load for context (matching example page)
+        if not daily_load_df.empty:
+            st.markdown('<div class="section-title">Daily Training Load (Context)</div>', unsafe_allow_html=True)
+            ld = daily_load_df.tail(45).copy()
+            fig_ld = go.Figure()
+            fig_ld.add_trace(go.Bar(x=pd.to_datetime(ld["Date_dt"]), y=ld["load"], name="Daily Load", marker=dict(color=IV_CYAN, opacity=0.65)))
+            fig_ld.update_layout(title="Training Load by Day (Hard days dip HRV & lift Resting HR)", xaxis_title="", yaxis_title="Load", showlegend=False)
+            st.plotly_chart(style_plotly(fig_ld, 240, legend_top=False), use_container_width=True)
+
+        if not sleep_df.empty:
+            st.markdown('<div class="section-title">Recent Nights</div>', unsafe_allow_html=True)
+            disp_s = sleep_df.sort_values("Date_dt", ascending=False).head(14).copy()
+            disp_s["Date"] = disp_s["Date_dt"].apply(lambda d: d.strftime("%a, %d %b") if pd.notna(d) else "—")
+            keep = [c for c in ["Date", "sleep_hrs", "sleepScore", "restingHR", "hrv", "Energy (1-5)", "Soreness (1-5)"] if c in disp_s.columns]
+            st.dataframe(disp_s[keep].rename(columns={"sleep_hrs": "Asleep (hrs)", "sleepScore": "Score", "restingHR": "Resting HR", "hrv": "HRV (ms)"}), use_container_width=True, hide_index=True)
+
+        st.markdown('<div class="iv-footnote">Hard training, late meals, stress, and illness all shift HRV and Resting HR — treat single nights as signals and watch the 7-night line.</div>', unsafe_allow_html=True)
+
+    # =========================================================================
+    # TAB 3: RACE BUILD-UP (mirrors intervals.icu/connector/examples/race-build-up/)
+    # =========================================================================
+    with sub_race:
+        full_weeks = comrades_days // 7
+        c_pct = min((comrades_logged_km / COMRADES_GOAL_KM) * 100.0, 100.0)
+        ctl_now = float(pmc_df["ctl"].iloc[-1]) if not pmc_df.empty and "ctl" in pmc_df.columns else 0.0
+        atl_now = float(pmc_df["atl"].iloc[-1]) if not pmc_df.empty and "atl" in pmc_df.columns else 0.0
+        tsb_now = float(pmc_df["tsb"].iloc[-1]) if not pmc_df.empty and "tsb" in pmc_df.columns else 0.0
+
+        st.markdown(
+            headline_card(
+                f"Comrades Marathon · {COMRADES_DATE.strftime('%d %b %Y')}",
+                f"{full_weeks} full weeks to race day",
+                f"<b>{comrades_days} days</b> remaining · <b>{comrades_logged_km:.1f} / 1,400 km</b> pre-race target logged ({c_pct:.1f}%).",
+            ),
+            unsafe_allow_html=True,
+        )
+
+        st.markdown(progress_bar("1,400 km Pre-Race Target Progress (Dec 28, 2026 – Jun 12, 2027)", f"{comrades_logged_km:.1f} / 1,400 km ({c_pct:.1f}%)", c_pct), unsafe_allow_html=True)
+
+        # Supporting Tiles
+        t1, t2, t3, t4 = st.columns(4)
+        t1.markdown(kpi_card("Fitness (CTL)", f"{ctl_now:.1f}", "42-day build", "pill-cyan"), unsafe_allow_html=True)
+        t2.markdown(kpi_card("Fatigue (ATL)", f"{atl_now:.1f}", "7-day load", "pill-purple" if False else "pill-indigo"), unsafe_allow_html=True)
+        tsb_pill = "pill-green" if tsb_now >= -10 else ("pill-amber" if tsb_now >= -25 else "pill-pink")
+        tsb_lbl = "Fresh" if tsb_now > 5 else ("Optimal" if tsb_now >= -20 else "Overreached")
+        t3.markdown(kpi_card("Form (TSB)", f"{tsb_now:+.1f}", tsb_lbl, tsb_pill), unsafe_allow_html=True)
+        guardrail_txt = f"{easy_pct:.0f}% / {quality_pct:.0f}%" if comrades_logged_km > 0 else "80% / 20%"
+        t4.markdown(kpi_card("Easy / Quality", guardrail_txt, "Zero-junk guardrail", "pill-pink"), unsafe_allow_html=True)
+
+        # Main Chart: Fitness, Fatigue & Form (PMC)
+        if not pmc_df.empty and {"Date_dt", "ctl", "atl", "tsb"}.issubset(pmc_df.columns):
+            fig_pmc = go.Figure()
+            fig_pmc.add_trace(go.Scatter(x=pmc_df["Date_dt"], y=pmc_df["ctl"], name="Fitness (CTL)", mode="lines", line=dict(color=IV_CYAN, width=3)))
+            fig_pmc.add_trace(go.Scatter(x=pmc_df["Date_dt"], y=pmc_df["atl"], name="Fatigue (ATL)", mode="lines", line=dict(color=IV_PURPLE, width=2.2)))
+            fig_pmc.add_trace(go.Scatter(x=pmc_df["Date_dt"], y=pmc_df["tsb"], name="Form (TSB)", mode="lines", fill="tozeroy", fillcolor="rgba(255,77,125,0.12)", line=dict(color=IV_PINK, width=2, dash="dot")))
+            fig_pmc.add_hline(y=0, line_color="rgba(158,158,184,0.3)", line_width=1)
+            fig_pmc.update_layout(title=f"Fitness, Fatigue & Form · {pmc_source}", xaxis_title="", yaxis_title="Load")
+            st.plotly_chart(style_plotly(fig_pmc, 320, legend_top=True), use_container_width=True)
+
+        # Long-Run Build & Taper Curve (Peak Before Master's Exams)
+        if not c_weekly_df.empty and "Week_dt" in c_weekly_df.columns:
+            lr_x, lr_y, lr_phase = pd.to_datetime(c_weekly_df["Week_dt"]), c_weekly_df["Long Run Target (km)"], c_weekly_df.get("Phase", "")
+        else:
+            lr_x = pd.to_datetime(["2026-12-28","2027-01-04","2027-01-11","2027-01-18","2027-01-25","2027-02-01","2027-02-08","2027-02-15","2027-02-22","2027-03-01","2027-03-08","2027-03-15","2027-03-22","2027-03-29","2027-04-05","2027-04-12","2027-04-19","2027-04-26","2027-05-03","2027-05-10","2027-05-17","2027-05-24","2027-05-31","2027-06-07"])
+            lr_y = [10,12,14,12,16,18,21,24,26,18,28,32,34,22,36,42,46,24,52,56,24,16,8,89]
+            lr_phase = ["Project 50"]*7 + ["Build"]*8 + ["Peak"]*5 + ["Taper & Exams"]*4
+
+        fig_run = go.Figure()
+        fig_run.add_trace(go.Scatter(x=lr_x, y=lr_y, mode="lines+markers", name="Long Run / Race", line=dict(color=IV_CYAN, width=3), marker=dict(size=7, color=IV_CYAN), fill="tozeroy", fillcolor="rgba(34,211,238,0.12)", text=lr_phase, hovertemplate="<b>%{x|%b %d, %Y}</b><br>%{y} km · %{text}<extra></extra>"))
+        fig_run.add_shape(type="rect", x0=EXAMS_START.isoformat(), x1=EXAMS_END.isoformat(), y0=0, y1=1, xref="x", yref="paper", fillcolor="rgba(165,152,255,0.22)", line_width=0, layer="below")
+        fig_run.add_annotation(x=EXAMS_START.isoformat(), y=1.0, xref="x", yref="paper", text="Master's Exams", showarrow=False, xanchor="left", yanchor="top", font=dict(color=IV_PURPLE, size=12), yshift=-6)
+        fig_run.add_shape(type="line", x0=today.isoformat(), x1=today.isoformat(), y0=0, y1=1, xref="x", yref="paper", line=dict(color=IV_PINK, width=2, dash="dash"))
+        fig_run.add_annotation(x=today.isoformat(), y=1.0, xref="x", yref="paper", text="Today", showarrow=False, xanchor="left", yanchor="top", font=dict(color=IV_PINK, size=12), xshift=5, yshift=-6)
+        fig_run.update_layout(title="Long-Run Build & Taper Curve (Peak Before Master's Exams)", xaxis_title="", yaxis_title="Distance (km)", showlegend=False)
+        st.plotly_chart(style_plotly(fig_run, 300, legend_top=False), use_container_width=True)
+
+        # Collapsible Secondary Details: Shoes, All-Training Mix, 24-Week Table & Full Notion Log
+        with st.expander("👟 Shoe Rotation & Training Mix", expanded=False):
+            sx1, sx2 = st.columns(2)
+            with sx1:
+                if not c_runs_df.empty and "Shoe Pair" in c_runs_df.columns and c_runs_df["Shoe Pair"].notna().any():
+                    shoe_df = c_runs_df.dropna(subset=["Shoe Pair"]).groupby("Shoe Pair", as_index=False)["Effective km"].sum().sort_values("Effective km", ascending=True)
+                    fig_sh = go.Figure()
+                    fig_sh.add_trace(go.Bar(y=shoe_df["Shoe Pair"], x=shoe_df["Effective km"], orientation="h", marker=dict(color=IV_PURPLE)))
+                    fig_sh.add_vline(x=SHOE_RETIRE_KM, line_dash="dash", line_color=IV_PINK)
+                    fig_sh.update_layout(title=f"Shoe Pair Mileage (Retire ~{int(SHOE_RETIRE_KM)} km)", xaxis_title="", yaxis_title="", showlegend=False)
+                    st.plotly_chart(style_plotly(fig_sh, 260, legend_top=False), use_container_width=True)
+                else:
+                    st.info(f"Pick a **Shoe Pair** in Notion to track mileage toward ~{int(SHOE_RETIRE_KM)} km.")
+            with sx2:
+                if iv_connected and not iv_activities_df.empty and "type" in iv_activities_df.columns:
+                    mix = iv_activities_df.groupby("type", as_index=False)["duration_min"].sum()
+                    mix.columns = ["Activity", "Minutes"]
+                    fig_mix = px.pie(mix, names="Activity", values="Minutes", hole=0.55, title="All Training Mix (Intervals.icu)", color_discrete_sequence=[IV_CYAN, IV_PURPLE, IV_PINK, "#34d399", "#fbbf24"])
+                    st.plotly_chart(style_plotly(fig_mix, 260, legend_top=False), use_container_width=True)
+                else:
+                    st.info("Connect **Intervals.icu** to see your multisport training mix.")
+
+        if not c_weekly_df.empty:
+            with st.expander("📅 All 24 Weekly Mileage Targets (Sum = 1,400 km Pre-Race)", expanded=False):
+                w_cols = [c for c in ["Week", "Month", "Phase", "Target km", "Actual km", "Long Run Target (km)", "Key Focus"] if c in c_weekly_df.columns]
+                st.dataframe(c_weekly_df[w_cols], use_container_width=True, hide_index=True)
+
+        if not c_runs_df.empty:
+            with st.expander("📋 Full Notion Daily Run Log (Auto vs. Override)", expanded=False):
+                show_cols = [c for c in ["Date", "Session", "Week", "Workout Type", "Planned km", "Actual km", "Auto km (Strava)", "Distance Source", "Done", "Steps", "Sleep (hrs)", "Sleep Score", "Shoe Pair", "Purpose / Notes"] if c in c_runs_df.columns]
+                st.dataframe(c_runs_df[show_cols], use_container_width=True, hide_index=True)

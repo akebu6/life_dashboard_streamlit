@@ -180,3 +180,45 @@ def compute_readiness_adjustment(
         "pill_cls": pill_cls,
         "advice": advice,
     }
+
+
+def compute_training_load_pmc(runs_df: pd.DataFrame, today: date) -> pd.DataFrame:
+    """Build an Intervals.icu-style Performance Management Chart (CTL, ATL, TSB).
+
+    Estimates daily load from Actual km * RPE weight when Intervals.icu API isn't connected.
+    """
+    if runs_df.empty or "Date_dt" not in runs_df.columns or "Actual km" not in runs_df.columns:
+        return pd.DataFrame()
+    logged = runs_df.dropna(subset=["Date_dt"]).copy()
+    logged = logged[logged["Date_dt"] <= today]
+    if logged.empty:
+        return pd.DataFrame()
+
+    rpe_mult = {"1-3 Easy": 4.2, "4-6 Steady": 5.5, "7-8 Hard": 7.0, "9-10 All-Out": 8.5}
+
+    def est_load(row: pd.Series) -> float:
+        km = float(row.get("Actual km") or 0.0)
+        wtype = str(row.get("Workout Type") or "")
+        if km <= 0:
+            return 22.0 if ("Strength" in wtype and bool(row.get("Done"))) else 0.0
+        mult = rpe_mult.get(str(row.get("Effort / RPE") or ""), 4.8)
+        return km * mult
+
+    logged["load"] = logged.apply(est_load, axis=1)
+    daily = logged.groupby("Date_dt", as_index=False)["load"].sum()
+    start_dt = min(daily["Date_dt"].min(), today)
+    full_idx = pd.date_range(start=start_dt, end=today, freq="D").date
+    pmc = pd.DataFrame({"Date_dt": full_idx}).merge(daily, on="Date_dt", how="left")
+    pmc["load"] = pmc["load"].fillna(0.0)
+
+    ctl_vals, atl_vals = [], []
+    ctl, atl = 0.0, 0.0
+    for ld in pmc["load"]:
+        ctl = ctl + (ld - ctl) / 42.0
+        atl = atl + (ld - atl) / 7.0
+        ctl_vals.append(round(ctl, 1))
+        atl_vals.append(round(atl, 1))
+    pmc["ctl"] = ctl_vals
+    pmc["atl"] = atl_vals
+    pmc["tsb"] = [round(c - a, 1) for c, a in zip(ctl_vals, atl_vals)]
+    return pmc
