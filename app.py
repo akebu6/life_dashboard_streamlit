@@ -5,7 +5,7 @@ import streamlit as st
 
 from config import COMRADES_DATE, COMRADES_GOAL_KM, EXAMS_START, P50_END, P50_START, SAVINGS_ACCOUNT_KEYWORDS
 from intervals_client import load_intervals_safe
-from metrics import build_pace_table, compute_streaks, compute_training_load_pmc, get_checkbox_cols, reset_progress, to_num
+from metrics import build_pace_table, compute_macro_pace, compute_streaks, compute_training_load_pmc, get_checkbox_cols, reset_progress, to_num
 from notion_client import get_notion_token, safe_load
 from styles import inject_styles
 from views import comrades, finances, overview, project50, resets
@@ -75,7 +75,7 @@ m_resets_df = safe_load("monthly_resets", token)
 q_resets_df = safe_load("quarterly_resets", token)
 c_weekly_df = safe_load("comrades_weekly", token)
 c_runs_df = safe_load("comrades_runs", token)
-iv_wellness_df, iv_activities_df, iv_connected = load_intervals_safe(days=180)
+iv_wellness_df, iv_activities_df, iv_connected, iv_meta = load_intervals_safe(days=180)
 
 # ---------------- Derive Finance Metrics ----------------
 total_saved, total_target = 0.0, 100000.0
@@ -342,61 +342,124 @@ elif not c_runs_df.empty and "Effective km" in c_runs_df.columns:
             }
         )
 
-# ---------------- Build Unified Sleep & Recovery DataFrame ----------------
-sleep_df = pd.DataFrame()
-if iv_connected and not iv_wellness_df.empty:
-    s_cols = [c for c in ["Date_dt", "sleep_hrs", "sleepScore", "ctl", "atl", "tsb"] if c in iv_wellness_df.columns]
-    sleep_df = iv_wellness_df[s_cols].copy()
-    w_valid = iv_wellness_df.dropna(subset=[c for c in ["sleep_hrs", "sleepScore", "ctl"] if c in iv_wellness_df.columns], how="all")
-    if not w_valid.empty:
-        lw = w_valid.iloc[-1]
-        if pd.notna(lw.get("sleep_hrs")):
-            latest_recovery["sleep_hrs"] = float(lw["sleep_hrs"])
-        if pd.notna(lw.get("sleepScore")):
-            latest_recovery["sleep_score"] = float(lw["sleepScore"])
+# ---------------- Build Unified Sleep & Recovery DataFrame (Intervals.icu first, Notion fills gaps) ----------------
+def _latest_valid(df: pd.DataFrame, col: str, positive_only: bool = True):
+    if df.empty or col not in df.columns:
+        return None
+    s = pd.to_numeric(df[col], errors="coerce").dropna()
+    if positive_only:
+        s = s[s > 0]
+    return float(s.iloc[-1]) if not s.empty else None
 
-    pmc_df = iv_wellness_df[["Date_dt", "ctl", "atl", "tsb"]].dropna(subset=["ctl"]).copy() if {"ctl", "atl", "tsb"}.issubset(iv_wellness_df.columns) else pd.DataFrame()
-    pmc_source = "Intervals.icu (live)"
+
+notion_sleep_df = pd.DataFrame()
+if not c_runs_df.empty and "Date_dt" in c_runs_df.columns:
+    n_cols = [c for c in ["Date_dt", "Sleep (hrs)", "Sleep Score", "Energy (1-5)", "Soreness (1-5)"] if c in c_runs_df.columns]
+    if len(n_cols) > 1:
+        notion_sleep_df = (
+            c_runs_df[n_cols]
+            .rename(columns={"Sleep (hrs)": "sleep_hrs", "Sleep Score": "sleepScore"})
+            .drop_duplicates("Date_dt", keep="last")
+            .sort_values("Date_dt")
+            .reset_index(drop=True)
+        )
+
+iv_sleep_df = pd.DataFrame()
+if iv_connected and not iv_wellness_df.empty and "Date_dt" in iv_wellness_df.columns:
+    s_cols = [c for c in ["Date_dt", "sleep_hrs", "sleepScore", "ctl", "atl", "tsb"] if c in iv_wellness_df.columns]
+    iv_sleep_df = iv_wellness_df[s_cols].drop_duplicates("Date_dt", keep="last").sort_values("Date_dt").reset_index(drop=True)
+
+if not iv_sleep_df.empty and not notion_sleep_df.empty:
+    sleep_df = (
+        iv_sleep_df.set_index("Date_dt")
+        .combine_first(notion_sleep_df.set_index("Date_dt"))
+        .reset_index()
+        .sort_values("Date_dt")
+        .reset_index(drop=True)
+    )
+elif not iv_sleep_df.empty:
+    sleep_df = iv_sleep_df.copy()
 else:
+    sleep_df = notion_sleep_df.copy()
+
+if not sleep_df.empty:
+    val_cols = [c for c in ["sleep_hrs", "sleepScore", "Energy (1-5)", "Soreness (1-5)"] if c in sleep_df.columns]
+    if val_cols:
+        sleep_df = sleep_df.dropna(subset=val_cols, how="all").reset_index(drop=True)
+
+# Pick latest valid positive value per metric independently (Intervals.icu preferred, Notion fills missing)
+latest_recovery = {
+    "sleep_hrs": _latest_valid(iv_sleep_df, "sleep_hrs") if not iv_sleep_df.empty else None,
+    "sleep_score": _latest_valid(iv_sleep_df, "sleepScore") if not iv_sleep_df.empty else None,
+    "energy": _latest_valid(notion_sleep_df, "Energy (1-5)") if not notion_sleep_df.empty else None,
+    "soreness": _latest_valid(notion_sleep_df, "Soreness (1-5)") if not notion_sleep_df.empty else None,
+}
+recovery_sources = {
+    "sleep_hrs": "Intervals.icu" if latest_recovery["sleep_hrs"] is not None else "—",
+    "sleep_score": "Intervals.icu" if latest_recovery["sleep_score"] is not None else "—",
+}
+if latest_recovery["sleep_hrs"] is None:
+    latest_recovery["sleep_hrs"] = _latest_valid(notion_sleep_df, "sleep_hrs")
+    if latest_recovery["sleep_hrs"] is not None:
+        recovery_sources["sleep_hrs"] = "Notion"
+if latest_recovery["sleep_score"] is None:
+    latest_recovery["sleep_score"] = _latest_valid(notion_sleep_df, "sleepScore")
+    if latest_recovery["sleep_score"] is not None:
+        recovery_sources["sleep_score"] = "Notion"
+
+# PMC chart: use Intervals.icu CTL/ATL/TSB only when actually populated; otherwise estimate from Notion
+pmc_df = pd.DataFrame()
+if iv_connected and not iv_wellness_df.empty and {"Date_dt", "ctl", "atl", "tsb"}.issubset(iv_wellness_df.columns):
+    iv_pmc = iv_wellness_df[["Date_dt", "ctl", "atl", "tsb"]].dropna(subset=["ctl"]).copy()
+    if not iv_pmc.empty and iv_pmc["ctl"].abs().sum() > 0:
+        pmc_df = iv_pmc
+        pmc_source = "Intervals.icu (live)"
+if pmc_df.empty:
     pmc_df = compute_training_load_pmc(c_runs_df, today)
     pmc_source = "Estimated from Notion logs"
 
-if not sleep_df.empty and not c_runs_df.empty and "Date_dt" in c_runs_df.columns:
-    feel_cols = [c for c in ["Energy (1-5)", "Soreness (1-5)"] if c in c_runs_df.columns]
-    if feel_cols:
-        sleep_df = sleep_df.merge(c_runs_df[["Date_dt"] + feel_cols].drop_duplicates("Date_dt"), on="Date_dt", how="left")
-
-if sleep_df.empty and not c_runs_df.empty:
-    n_cols = [c for c in ["Date_dt", "Sleep (hrs)", "Sleep Score", "Energy (1-5)", "Soreness (1-5)"] if c in c_runs_df.columns]
-    if len(n_cols) > 1:
-        sleep_df = c_runs_df[n_cols].dropna(subset=n_cols[1:], how="all").rename(
-            columns={"Sleep (hrs)": "sleep_hrs", "Sleep Score": "sleepScore"}
-        ).copy()
-
 # Daily training load df for Sleep & Recovery context
 daily_load_df = pd.DataFrame()
-if iv_connected and not iv_activities_df.empty and {"Date_dt", "load"}.issubset(iv_activities_df.columns):
+if iv_connected and not iv_activities_df.empty and {"Date_dt", "load"}.issubset(iv_activities_df.columns) and iv_activities_df["load"].sum() > 0:
     daily_load_df = iv_activities_df.groupby("Date_dt", as_index=False)["load"].sum().sort_values("Date_dt")
 elif not c_runs_df.empty and {"Date_dt", "Effective km"}.issubset(c_runs_df.columns):
     tmp = c_runs_df.groupby("Date_dt", as_index=False)["Effective km"].sum()
     tmp["load"] = tmp["Effective km"] * 6.5
     daily_load_df = tmp[tmp["load"] > 0][["Date_dt", "load"]].sort_values("Date_dt")
 
-# ---------------- Derive Steps Metrics (Daily / Weekly / Overall) ----------------
-steps_df = pd.DataFrame(columns=["Date_dt", "steps"])
-steps_source = "Notion Daily Run Log"
+# ---------------- Derive Steps Metrics (Per-date merge: Intervals.icu preferred, Notion fills gaps) ----------------
+iv_st = pd.DataFrame(columns=["Date_dt", "steps"])
 if iv_connected and not iv_wellness_df.empty and "steps" in iv_wellness_df.columns:
-    iv_st = iv_wellness_df[["Date_dt", "steps"]].dropna(subset=["Date_dt", "steps"]).copy()
-    iv_st = iv_st[iv_st["steps"] > 0]
-    if not iv_st.empty:
-        steps_df = iv_st.groupby("Date_dt", as_index=False)["steps"].sum().sort_values("Date_dt").reset_index(drop=True)
-        steps_source = "Intervals.icu (live)"
-if steps_df.empty and not c_runs_df.empty and {"Date_dt", "Steps"}.issubset(c_runs_df.columns):
-    n_st = c_runs_df[["Date_dt", "Steps"]].rename(columns={"Steps": "steps"}).dropna(subset=["Date_dt", "steps"]).copy()
-    n_st = n_st[n_st["steps"] > 0]
-    if not n_st.empty:
-        steps_df = n_st.groupby("Date_dt", as_index=False)["steps"].sum().sort_values("Date_dt").reset_index(drop=True)
-        steps_source = "Notion Daily Run Log"
+    tmp_iv = iv_wellness_df[["Date_dt", "steps"]].dropna(subset=["Date_dt", "steps"]).copy()
+    tmp_iv = tmp_iv[tmp_iv["steps"] > 0]
+    if not tmp_iv.empty:
+        iv_st = tmp_iv.groupby("Date_dt", as_index=False)["steps"].sum()
+
+n_st = pd.DataFrame(columns=["Date_dt", "steps"])
+if not c_runs_df.empty and {"Date_dt", "Steps"}.issubset(c_runs_df.columns):
+    tmp_n = c_runs_df[["Date_dt", "Steps"]].rename(columns={"Steps": "steps"}).dropna(subset=["Date_dt", "steps"]).copy()
+    tmp_n = tmp_n[tmp_n["steps"] > 0]
+    if not tmp_n.empty:
+        n_st = tmp_n.groupby("Date_dt", as_index=False)["steps"].sum()
+
+if not iv_st.empty and not n_st.empty:
+    steps_df = (
+        iv_st.set_index("Date_dt")
+        .combine_first(n_st.set_index("Date_dt"))
+        .reset_index()
+        .sort_values("Date_dt")
+        .reset_index(drop=True)
+    )
+    steps_source = "Intervals.icu + Notion fallback"
+elif not iv_st.empty:
+    steps_df = iv_st.sort_values("Date_dt").reset_index(drop=True)
+    steps_source = "Intervals.icu (live)"
+elif not n_st.empty:
+    steps_df = n_st.sort_values("Date_dt").reset_index(drop=True)
+    steps_source = "Notion Daily Run Log"
+else:
+    steps_df = pd.DataFrame(columns=["Date_dt", "steps"])
+    steps_source = "Not yet synced"
 
 steps_today, steps_week, steps_overall, steps_avg = 0, 0, 0, 0
 if not steps_df.empty:
@@ -407,24 +470,50 @@ if not steps_df.empty:
     steps_overall = int(steps_df["steps"].sum())
     steps_avg = int(round(steps_df["steps"].mean()))
 
-# ---------------- Smart Coach Context (TSB + Remaining Week Planned km) ----------------
-target_day = today
-target_is_long_run = False
+# ---------------- Macro-Pace & Safe +5%/wk Multi-Week Spillover ----------------
+macro_pace = compute_macro_pace(c_weekly_df, today, comrades_logged_km, goal_km=COMRADES_GOAL_KM)
+base_week_target_km = week_target_km
+if macro_pace.get("spillover_km", 0.0) > 0:
+    week_target_km = float(macro_pace["effective_cur_target_km"])
+
+# ---------------- Smart Coach Context (Always targets Today's run OR Next scheduled run!) ----------------
+coach_day = today
+coach_planned_km = today_planned_km
+coach_is_long_run = False
+coach_heading = "Recommended Today"
+coach_day_label = f"Today ({today.strftime('%a, %b %d')})"
+coach_session_name = ""
+coach_today_note = ""
 remaining_week_planned_km = 0.0
 cur_week_start = today - timedelta(days=today.weekday())
 cur_week_end = cur_week_start + timedelta(days=6)
+
 if not c_runs_df.empty and "Date_dt" in c_runs_df.columns and "Planned km" in c_runs_df.columns:
-    if today_done:
-        up_rows = c_runs_df[c_runs_df["Date_dt"] > today]
-        if not up_rows.empty:
-            target_day = up_rows.iloc[0]["Date_dt"]
-            target_is_long_run = "Long Run" in str(up_rows.iloc[0].get("Workout Type", ""))
+    today_is_rest = (not today_done) and (today_planned_km <= 0)
+    if today_done or today_is_rest:
+        # Look ahead for the next actual RUN day (Planned km > 0)
+        up_runs = c_runs_df[(c_runs_df["Date_dt"] > today) & (c_runs_df["Planned km"].fillna(0.0) > 0)]
+        if not up_runs.empty:
+            nxt = up_runs.iloc[0]
+            coach_day = nxt["Date_dt"]
+            coach_planned_km = float(nxt["Planned km"])
+            coach_session_name = str(nxt.get("Session", "Next Run"))
+            coach_is_long_run = "Long Run" in str(nxt.get("Workout Type", ""))
+            rel = "Tomorrow" if (coach_day - today).days == 1 else coach_day.strftime("%a, %b %d")
+            coach_heading = f"Next Run Preview ({rel})"
+            coach_day_label = f"{rel} ({coach_day.strftime('%a, %b %d')})"
+            if today_is_rest:
+                coach_today_note = f"Today ({today.strftime('%a, %b %d')}) is a scheduled <b>Rest / Strength Day</b>. Below is your Smart Coach preview for <b>{coach_session_name}</b> on {coach_day.strftime('%a, %b %d')}."
+            else:
+                coach_today_note = f"Today's run is done ✅. Below is your Smart Coach preview for <b>{coach_session_name}</b> on {coach_day.strftime('%a, %b %d')}."
     else:
         tr_rows = c_runs_df[c_runs_df["Date_dt"] == today]
         if not tr_rows.empty:
-            target_is_long_run = "Long Run" in str(tr_rows.iloc[0].get("Workout Type", ""))
+            coach_session_name = str(tr_rows.iloc[0].get("Session", "Today's Run"))
+            coach_is_long_run = "Long Run" in str(tr_rows.iloc[0].get("Workout Type", ""))
+
     rem_mask = c_runs_df["Date_dt"].apply(
-        lambda d: (target_day <= d <= cur_week_end) if pd.notna(d) else False
+        lambda d: (coach_day <= d <= cur_week_end) if pd.notna(d) else False
     )
     remaining_week_planned_km = float(c_runs_df.loc[rem_mask, "Planned km"].fillna(0.0).sum())
 
@@ -491,7 +580,7 @@ ctx = {
     "pmc_df": pmc_df,
     "latest_tsb": latest_tsb,
     "remaining_week_planned_km": remaining_week_planned_km,
-    "target_is_long_run": target_is_long_run,
+    "target_is_long_run": coach_is_long_run,
     "pmc_source": pmc_source,
     "steps_df": steps_df,
     "steps_today": steps_today,
@@ -504,6 +593,17 @@ ctx = {
     "iv_runs_km": float(iv_runs_df["distance_km"].sum()) if not iv_runs_df.empty else 0.0,
     "iv_wellness_df": iv_wellness_df,
     "iv_activities_df": iv_activities_df,
+    "iv_meta": iv_meta,
+    "recovery_sources": recovery_sources,
+    "coach_heading": coach_heading,
+    "coach_day_label": coach_day_label,
+    "coach_planned_km": coach_planned_km,
+    "coach_session_name": coach_session_name,
+    "coach_today_note": coach_today_note,
+    "coach_is_long_run": coach_is_long_run,
+    "macro_pace": macro_pace,
+    "base_week_target_km": base_week_target_km,
+    "remaining_week_df": c_runs_df[c_runs_df["Date_dt"].apply(lambda d: (today <= d <= cur_week_end) if pd.notna(d) else False) & (c_runs_df["Effective km"].fillna(0) <= 0)] if (not c_runs_df.empty and "Date_dt" in c_runs_df.columns and "Effective km" in c_runs_df.columns) else pd.DataFrame(),
 }
 
 st.markdown(

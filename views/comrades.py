@@ -4,7 +4,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from config import COMRADES_DATE, COMRADES_GOAL_KM, EXAMS_END, EXAMS_START, MONTH_ORDER, SHOE_RETIRE_KM
-from metrics import compute_readiness_adjustment
+from metrics import build_weekly_rebalance_plan, compute_readiness_adjustment
 from styles import headline_card, kpi_card, progress_bar, style_plotly
 
 # Intervals.icu example palette: Cyan, Lavender, Pink
@@ -13,14 +13,43 @@ IV_PURPLE = "#A598FF"
 IV_PINK = "#FF4D7D"
 
 
-def _render_readiness_adjuster(today_planned_km: float, latest_recovery: dict, heading: str, coach_ctx: dict) -> None:
+def _safe_float(val, default: float) -> float:
+    try:
+        if val is None or pd.isna(val):
+            return default
+        f = float(val)
+        return f if f > 0 else default
+    except Exception:
+        return default
+
+
+def _safe_int(val, default: int) -> int:
+    try:
+        if val is None or pd.isna(val):
+            return default
+        f = float(val)
+        return int(round(f)) if f > 0 else default
+    except Exception:
+        return default
+
+
+def _render_readiness_adjuster(target_planned_km: float, latest_recovery: dict, heading: str, coach_ctx: dict) -> None:
+    if coach_ctx.get("today_note"):
+        st.markdown(
+            f'<div class="insight-card" style="border-left-color:#22d3ee;margin-bottom:0.75rem;">'
+            f'<div class="insight-kicker">Today&#39;s Status</div>'
+            f'<div class="insight-text">{coach_ctx["today_note"]}</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    day_label = coach_ctx.get("day_label", heading)
     adj_col_l, adj_col_r = st.columns([1.2, 1.0])
     with adj_col_l:
-        sl_def = float(latest_recovery.get("sleep_hrs") or 7.2)
-        sc_def = int(latest_recovery.get("sleep_score") or 80)
-        en_def = int(latest_recovery.get("energy") or 4)
-        so_def = int(latest_recovery.get("soreness") or 2)
-        km_def = float(max(today_planned_km, 0.0))
+        sl_def = _safe_float(latest_recovery.get("sleep_hrs"), 7.2)
+        sc_def = _safe_int(latest_recovery.get("sleep_score"), 80)
+        en_def = _safe_int(latest_recovery.get("energy"), 4)
+        so_def = _safe_int(latest_recovery.get("soreness"), 2)
+        km_def = float(max(_safe_float(target_planned_km, 0.0), 0.0))
 
         sc1, sc2 = st.columns(2)
         in_planned = sc1.number_input("Planned km", min_value=0.0, max_value=60.0, value=km_def, step=0.5)
@@ -41,6 +70,7 @@ def _render_readiness_adjuster(today_planned_km: float, latest_recovery: dict, h
         week_target_km=coach_ctx.get("week_target_km"),
         remaining_week_planned_km=coach_ctx.get("remaining_week_planned_km"),
         is_long_run=coach_ctx.get("is_long_run", False),
+        day_label=day_label,
     )
     with adj_col_r:
         score_str = f"{adj['score']}/100" if adj["score"] is not None else "—"
@@ -55,9 +85,9 @@ def _render_readiness_adjuster(today_planned_km: float, latest_recovery: dict, h
                 unsafe_allow_html=True,
             )
             st.markdown(
-                '<div class="insight-card" style="border-left-color:#10b981;">'
-                '<div class="insight-kicker">Coaching Call</div>'
-                '<div class="insight-text">Tomorrow is a scheduled <b>Rest / Strength Day</b> — protect your recovery instead of adding junk miles.</div></div>',
+                f'<div class="insight-card" style="border-left-color:#10b981;">'
+                f'<div class="insight-kicker">Smart Coach Call</div>'
+                f'<div class="insight-text">{adj["advice"]}</div></div>',
                 unsafe_allow_html=True,
             )
         else:
@@ -180,15 +210,44 @@ def render(ctx: dict) -> None:
             st.info("Once a run syncs from **Strava → Intervals.icu** (or you log one in Notion), your recent runs with distance, time, pace, and heart rate appear here automatically.")
 
         # Collapsible Readiness Adjuster + Steps History so the page stays breathable
-        with st.expander("🎯 Early-Morning Readiness Adjuster (How Far Should I Run?)", expanded=not today_done):
+        coach_heading = ctx.get("coach_heading", "Tomorrow Preview" if today_done else "Recommended Today")
+        coach_planned_km = ctx.get("coach_planned_km", tomorrow_planned_km if today_done else today_planned_km)
+        with st.expander(f"🎯 Smart Coach — {coach_heading} (How Far Should I Run?)", expanded=True):
             coach_ctx = {
                 "tsb": ctx.get("latest_tsb"),
                 "week_logged_km": week_logged_km,
                 "week_target_km": week_target_km,
                 "remaining_week_planned_km": ctx.get("remaining_week_planned_km"),
-                "is_long_run": ctx.get("target_is_long_run", False),
+                "is_long_run": ctx.get("coach_is_long_run", ctx.get("target_is_long_run", False)),
+                "day_label": ctx.get("coach_day_label", coach_heading),
+                "today_note": ctx.get("coach_today_note", ""),
             }
-            _render_readiness_adjuster(tomorrow_planned_km if today_done else today_planned_km, latest_recovery, "Tomorrow Preview" if today_done else "Recommended Today", coach_ctx)
+            _render_readiness_adjuster(coach_planned_km, latest_recovery, coach_heading, coach_ctx)
+            rem_w_df = ctx.get("remaining_week_df", pd.DataFrame())
+            if not rem_w_df.empty and week_target_km > 0:
+                _quick_adj = compute_readiness_adjustment(
+                    coach_planned_km,
+                    _safe_float(latest_recovery.get("sleep_hrs"), 7.2),
+                    _safe_int(latest_recovery.get("sleep_score"), 80),
+                    _safe_int(latest_recovery.get("energy"), 4),
+                    _safe_int(latest_recovery.get("soreness"), 2),
+                    tsb=ctx.get("latest_tsb"),
+                )
+                plan_tbl, proj_wk = build_weekly_rebalance_plan(
+                    rem_w_df,
+                    week_logged_km=week_logged_km,
+                    week_target_km=week_target_km,
+                    readiness_score=_quick_adj.get("score"),
+                    tsb=ctx.get("latest_tsb"),
+                )
+                if not plan_tbl.empty:
+                    gap_left = week_target_km - proj_wk
+                    gap_note = f" · `{gap_left:.1f} km` left unforced (safe +25% cap)" if gap_left > 0.5 else " · **Hits weekly target!**"
+                    mp_spill = float(ctx.get("macro_pace", {}).get("spillover_km", 0.0) or 0.0)
+                    base_wt = float(ctx.get("base_week_target_km", week_target_km) or week_target_km)
+                    spill_txt = f" · incl. `+{mp_spill:.1f} km` spillover from past weeks over base `{base_wt:.0f} km`" if mp_spill > 0 else ""
+                    st.markdown(f"**Rest of Week — Smart Coach Plan** *(logged `{week_logged_km:.1f}` / `{week_target_km:.1f} km`{spill_txt} · projected `{proj_wk:.1f} km`{gap_note})*")
+                    st.dataframe(plan_tbl, use_container_width=True, hide_index=True)
 
         with st.expander(f"👣 Steps History — Daily, Weekly & Overall ({steps_overall:,} total)", expanded=False):
             s1, s2, s3, s4 = st.columns(4)
@@ -208,7 +267,25 @@ def render(ctx: dict) -> None:
             else:
                 st.info("Log daily **Steps** in Notion or connect **Health Sync → Intervals.icu** to populate your daily trend.")
 
-        st.markdown('<div class="iv-footnote">Distances automatically pull from Strava → Intervals.icu. If you ever manually enter a value in Notion\'s <b>Actual km</b> column, your Notion value takes priority as an override.</div>', unsafe_allow_html=True)
+        iv_meta = ctx.get("iv_meta", {})
+        rec_src = ctx.get("recovery_sources", {})
+        with st.expander("🔌 Sync Diagnostics (Intervals.icu vs Notion)", expanded=False):
+            if iv_connected:
+                st.markdown(
+                    f"""
+                    - **Intervals.icu API:** Connected (`{iv_meta.get('wellness_rows', 0)}` wellness days · latest: `{iv_meta.get('latest_wellness_date') or 'none'}`)
+                    - **Sleep (hrs) days from Intervals.icu:** `{iv_meta.get('sleep_days', 0)}` *(active source: `{rec_src.get('sleep_hrs', '—')}`)*
+                    - **Sleep Score days from Intervals.icu:** `{iv_meta.get('sleep_score_days', 0)}` *(active source: `{rec_src.get('sleep_score', '—')}`)*
+                    - **Steps days from Intervals.icu:** `{iv_meta.get('steps_days', 0)}` *(active source: `{steps_source}`)*
+                    - **CTL/ATL/TSB days from Intervals.icu:** `{iv_meta.get('ctl_days', 0)}` *(PMC source: `{pmc_source}`)*
+                    - **Activities / Runs returned:** `{iv_meta.get('activities_rows', 0)}` total / `{iv_meta.get('runs_rows', 0)}` runs *(remember: Strava blocks forwarding Strava-imported activities via API)*
+                    """
+                )
+            else:
+                st.warning(f"Intervals.icu not connected. {iv_meta.get('error') or 'Check INTERVALS_ATHLETE_ID & INTERVALS_API_KEY in Secrets.'}")
+            st.caption("Tip: Hit **🔄 Refresh Data** in the sidebar after syncing Health Sync to bypass the 2-minute cache.")
+
+        st.markdown('<div class="iv-footnote">Distances & wellness merge <b>Intervals.icu first</b>, using Notion only to fill missing dates or manual overrides.</div>', unsafe_allow_html=True)
 
     # =========================================================================
     # TAB 2: SLEEP & RECOVERY (mirrors intervals.icu/connector/examples/sleep-recovery/)
@@ -290,6 +367,21 @@ def render(ctx: dict) -> None:
         )
 
         st.markdown(progress_bar("1,400 km Pre-Race Target Progress (Dec 28, 2026 – Jun 12, 2027)", f"{comrades_logged_km:.1f} / 1,400 km ({c_pct:.1f}%)", c_pct), unsafe_allow_html=True)
+
+        mp = ctx.get("macro_pace", {})
+        if mp:
+            m1, m2, m3, m4 = st.columns(4)
+            pd_delta = float(mp.get("past_delta_km", 0.0))
+            delta_str = f"{pd_delta:+.1f} km" if mp.get("past_target_km", 0.0) > 0 else "Week 1"
+            delta_sub = f"Past wks: {mp.get('past_logged_km', 0.0):.0f}/{mp.get('past_target_km', 0.0):.0f} km" if mp.get("past_target_km", 0.0) > 0 else "No past wks yet"
+            m1.markdown(kpi_card("Macro Pace", delta_str, f"{mp.get('status_label', 'On Track')} · {delta_sub}", mp.get("pill_cls", "pill-green")), unsafe_allow_html=True)
+            sp_val = float(mp.get("spillover_km", 0.0))
+            sp_sub = "Off during Taper/Exams" if mp.get("is_taper_or_exam") else ("Capped at +5%/wk" if sp_val > 0 else "No past deficit")
+            m2.markdown(kpi_card("This Wk Spillover", f"+{sp_val:.1f} km" if sp_val > 0 else "0.0 km", sp_sub, "pill-amber" if sp_val > 0 else "pill-cyan"), unsafe_allow_html=True)
+            m3.markdown(kpi_card("Req. Avg / Build Wk", f"{mp.get('req_avg_build_km', 0.0):.1f} km", f"Over {mp.get('remaining_build_weeks', 0)} build wks", "pill-indigo"), unsafe_allow_html=True)
+            real_tot = float(mp.get("realistic_total_km", COMRADES_GOAL_KM))
+            real_sub = "Full 1,400 km reachable" if real_tot >= COMRADES_GOAL_KM - 1 else "With +5%/wk safety cap"
+            m4.markdown(kpi_card("Realistic Total", f"{real_tot:,.0f} km", real_sub, "pill-green" if real_tot >= COMRADES_GOAL_KM - 1 else "pill-pink"), unsafe_allow_html=True)
 
         # Supporting Tiles
         t1, t2, t3, t4 = st.columns(4)
